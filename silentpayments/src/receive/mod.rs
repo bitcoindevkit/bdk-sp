@@ -196,7 +196,7 @@ fn find_spout_for_tweak(
         });
 
     if let Some((pos, spout)) = maybe_match {
-        outputs.swap_remove(pos);
+        outputs.remove(pos);
         Some(spout)
     } else {
         None
@@ -618,6 +618,110 @@ mod tests {
         };
 
             assert!(extract_pubkey(txin, &script_pubkey).is_none());
+        }
+    }
+
+    mod output_order {
+        use crate::{
+            encoding::SilentPaymentCode,
+            receive::scan::Scanner,
+            send::{create_silentpayment_partial_secret, create_silentpayment_scriptpubkeys},
+        };
+        use bitcoin::{
+            absolute::LockTime,
+            hashes::Hash,
+            key::{Secp256k1, TweakedPublicKey},
+            secp256k1::{PublicKey, Scalar, SecretKey},
+            transaction::Version,
+            Amount, Network, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid,
+            WPubkeyHash, Witness,
+        };
+        use std::collections::BTreeMap;
+
+        /// Regression test for bitcoindevkit/bdk-sp#81: a matched output must not reorder the
+        /// remaining outputs, otherwise a later `k` can match a later `vout` first.
+        #[test]
+        fn scan_preserves_output_order_across_k() {
+            let secp = Secp256k1::new();
+            let sender_sk = SecretKey::from_slice(&[1u8; 32]).unwrap();
+            let sender_pk = PublicKey::from_secret_key(&secp, &sender_sk);
+            let scan_sk = SecretKey::from_slice(&[2u8; 32]).unwrap();
+            let scan_pk = PublicKey::from_secret_key(&secp, &scan_sk);
+            let spend_sk = SecretKey::from_slice(&[3u8; 32]).unwrap();
+            let spend_pk = PublicKey::from_secret_key(&secp, &spend_sk);
+
+            let outpoint_bytes = [0x11u8; 36];
+            let outpoint = OutPoint::new(
+                Txid::from_slice(&outpoint_bytes[..32]).unwrap(),
+                u32::from_le_bytes(outpoint_bytes[32..36].try_into().unwrap()),
+            );
+            let prevout_spk = ScriptBuf::new_p2wpkh(&WPubkeyHash::hash(&sender_pk.serialize()));
+
+            let unlabeled_code = SilentPaymentCode::new_v0(scan_pk, spend_pk, Network::Bitcoin);
+            let label_1: Scalar = SilentPaymentCode::get_label(scan_sk, 1);
+            let labeled_code = unlabeled_code.add_label(label_1).unwrap();
+            let label_1_pk = SecretKey::from_slice(&label_1.to_be_bytes())
+                .unwrap()
+                .public_key(&secp);
+
+            let partial_secret = create_silentpayment_partial_secret(
+                &outpoint_bytes,
+                &[(prevout_spk.clone(), sender_sk)],
+            )
+            .unwrap();
+
+            // k = 0 and k = 1, both unlabeled
+            let batch1 = create_silentpayment_scriptpubkeys(
+                partial_secret,
+                &[unlabeled_code.clone(), unlabeled_code.clone()],
+            )
+            .unwrap();
+            let out_k0 = batch1[&unlabeled_code][0];
+            let out_k1_unlabeled = batch1[&unlabeled_code][1];
+
+            // k = 0 unlabeled and k = 1 labeled with m = 1
+            let batch2 = create_silentpayment_scriptpubkeys(
+                partial_secret,
+                &[unlabeled_code.clone(), labeled_code.clone()],
+            )
+            .unwrap();
+            let out_k1_labeled = batch2[&labeled_code][0];
+
+            let p2tr = |xonly| TxOut {
+                value: Amount::from_sat(10_000),
+                script_pubkey: ScriptBuf::new_p2tr_tweaked(
+                    TweakedPublicKey::dangerous_assume_tweaked(xonly),
+                ),
+            };
+
+            // vout 0: k = 0, vout 1: k = 1 unlabeled, vout 2: k = 1 labeled
+            let tx = Transaction {
+                version: Version::TWO,
+                lock_time: LockTime::ZERO,
+                input: vec![TxIn {
+                    previous_output: outpoint,
+                    script_sig: ScriptBuf::new(),
+                    sequence: Sequence::MAX,
+                    witness: Witness::from_slice(&[&[0x01u8; 71][..], &sender_pk.serialize()[..]]),
+                }],
+                output: vec![p2tr(out_k0), p2tr(out_k1_unlabeled), p2tr(out_k1_labeled)],
+            };
+            let prevouts = vec![TxOut {
+                value: Amount::from_sat(50_000),
+                script_pubkey: prevout_spk,
+            }];
+
+            let mut label_lookup = BTreeMap::new();
+            label_lookup.insert(label_1_pk, (label_1, 1u32));
+
+            let found = Scanner::new(scan_sk, spend_pk, label_lookup)
+                .scan_tx(&tx, &prevouts)
+                .unwrap();
+
+            assert_eq!(found.len(), 2);
+            // BIP-352, libsecp256k1 and Bitcoin Core match vout 1 (unlabeled) for k = 1.
+            assert_eq!(found[1].outpoint.vout, 1);
+            assert_eq!(found[1].label, None);
         }
     }
 }
