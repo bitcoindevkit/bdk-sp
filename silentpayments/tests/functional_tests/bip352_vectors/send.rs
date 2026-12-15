@@ -25,7 +25,7 @@ fn process_sending_given(
         let partial_secret =
             create_silentpayment_partial_secret(&lex_min.bytes()?, &spks_with_keys)?;
         Ok(
-            create_silentpayment_scriptpubkeys(partial_secret, recipients)
+            create_silentpayment_scriptpubkeys(partial_secret, recipients)?
                 .into_values()
                 .flatten()
                 .collect(),
@@ -183,7 +183,11 @@ fn input_keys_intermediate_sum_is_zero_but_final_sum_is_non_zero() {
 }
 
 #[test]
-#[ignore = "limit k-max not implemented"]
 fn maximum_per_group_recipient_limit_k_max_is_exceeded() {
-    check_cases(27);
+    for case in JSON_VECTORS[27].sending.iter() {
+        assert!(matches!(
+            process_sending_given(&case.given),
+            Err(SpSendError::GroupLimitExceeded)
+        ));
+    }
 }
