@@ -974,9 +974,11 @@ mod build_full_txin {
         let mut witness = Witness::new();
         witness.push(vec![0x01, 0x02, 0x03]);
 
+        let script_sig = ScriptBuf::from_bytes(vec![0x01, 0x02]);
+
         let psbt_input = psbt::Input {
             final_script_witness: Some(witness.clone()),
-            final_script_sig: Some(ScriptBuf::new()),
+            final_script_sig: Some(script_sig.clone()),
             ..Default::default()
         };
 
@@ -985,6 +987,7 @@ mod build_full_txin {
         assert!(result.is_ok());
         let full_txin = result.unwrap();
         assert_eq!(full_txin.witness, witness);
+        assert_eq!(full_txin.script_sig, script_sig);
     }
 
     #[test]

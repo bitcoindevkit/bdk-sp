@@ -311,35 +311,32 @@ fn get_prevout_script(psbt_input: &psbt::Input, txin: &TxIn) -> Result<ScriptBuf
     }
 }
 
-/// Builds a complete transaction input with witness or script_sig data from [`Psbt`] input.
+/// Builds a complete transaction input with witness and script_sig data from [`Psbt`] input.
 ///
 /// This function constructs a complete [`TxIn`] by copying the base transaction input and adding
-/// the final witness or script_sig from the [`Psbt`] input data. For this step to succeed is
-/// important the [`Psbt`] is finalized.
+/// the final witness and script_sig from the [`Psbt`] input data. Both are kept when present, as
+/// nested segwit inputs (e.g. P2SH-P2WPKH) can only be identified from the two of them. For this
+/// step to succeed is important the [`Psbt`] is finalized.
 ///
 /// # Arguments
 ///
 /// * `txin` - The base transaction input
-/// * `psbt_input` - The [`Psbt`] input containing witness or script_sig data
+/// * `psbt_input` - The [`Psbt`] input containing witness and/or script_sig data
 ///
 /// # Returns
 ///
-/// Returns a complete [`TxIn`] with witness or script_sig populated, or a [`SpSendError`] if
+/// Returns a complete [`TxIn`] with witness and script_sig populated, or a [`SpSendError`] if
 /// neither final witness nor script_sig is available.
 fn build_full_txin(txin: &TxIn, psbt_input: &psbt::Input) -> Result<TxIn, SpSendError> {
-    if let Some(ref witness) = psbt_input.final_script_witness {
-        Ok(TxIn {
-            witness: witness.clone(),
-            ..txin.clone()
-        })
-    } else if let Some(ref script_sig) = psbt_input.final_script_sig {
-        Ok(TxIn {
-            script_sig: script_sig.clone(),
-            ..txin.clone()
-        })
-    } else {
-        Err(SpSendError::MissingWitness)
+    if psbt_input.final_script_witness.is_none() && psbt_input.final_script_sig.is_none() {
+        return Err(SpSendError::MissingWitness);
     }
+
+    Ok(TxIn {
+        script_sig: psbt_input.final_script_sig.clone().unwrap_or_default(),
+        witness: psbt_input.final_script_witness.clone().unwrap_or_default(),
+        ..txin.clone()
+    })
 }
 
 #[cfg(not(feature = "psbt_sp_spend"))]
